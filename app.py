@@ -1,0 +1,226 @@
+import os
+from datetime import date
+import streamlit as st
+import pandas as pd
+from supabase import create_client
+
+st.set_page_config(page_title="SupplyShield AI", page_icon="🛡️", layout="wide")
+
+def get_setting(name, default=None):
+    try:
+        return st.secrets.get(name, default)
+    except Exception:
+        return os.getenv(name, default)
+
+SUPABASE_URL = get_setting("SUPABASE_URL")
+SUPABASE_KEY = get_setting("SUPABASE_ANON_KEY")
+
+def connect():
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        st.error("Supabase settings are missing. Add SUPABASE_URL and SUPABASE_ANON_KEY in Streamlit Secrets.")
+        st.stop()
+    client = create_client(SUPABASE_URL, SUPABASE_KEY)
+    if st.session_state.get("access_token") and st.session_state.get("refresh_token"):
+        try:
+            client.auth.set_session(st.session_state.access_token, st.session_state.refresh_token)
+        except Exception:
+            clear_session()
+            st.rerun()
+    return client
+
+def clear_session():
+    for key in ["access_token", "refresh_token", "user_id", "email", "full_name", "role"]:
+        st.session_state.pop(key, None)
+
+def login_page():
+    st.markdown("""
+    <style>
+    .block-container {max-width: 980px; padding-top: 3rem;}
+    .hero {background:linear-gradient(120deg,#12344d,#126969);padding:2rem;border-radius:18px;color:white;margin-bottom:1.4rem}
+    .hero h1 {color:white;margin:0}
+    .hero p {color:#e7f3f1;margin:.4rem 0 0}
+    </style>
+    """, unsafe_allow_html=True)
+    st.markdown('<div class="hero"><h1>🛡️ SupplyShield AI</h1><p>Supply Disruption Response & Procurement Approval Portal</p></div>', unsafe_allow_html=True)
+    left, right = st.columns([1.1, 1])
+    with left:
+        st.subheader("Secure access")
+        st.write("Sign in with the account created for you by the system administrator.")
+        st.caption("Access is controlled by your assigned database role.")
+    with right:
+        with st.form("login_form"):
+            email = st.text_input("Work email", placeholder="name@company.com")
+            password = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
+        if submitted:
+            if not email.strip() or not password:
+                st.error("Enter your email and password.")
+            else:
+                try:
+                    response = st.session_state.supabase.auth.sign_in_with_password({"email": email.strip(), "password": password})
+                    user = response.user
+                    session = response.session
+                    profile_response = st.session_state.supabase.table("profiles").select("full_name, role").eq("id", user.id).single().execute()
+                    profile = profile_response.data
+                    if not profile or profile.get("role") not in ["manager", "executive_manager"]:
+                        st.session_state.supabase.auth.sign_out()
+                        st.error("Your account does not have an authorised SupplyShield role. Contact the administrator.")
+                        return
+                    st.session_state.access_token = session.access_token
+                    st.session_state.refresh_token = session.refresh_token
+                    st.session_state.user_id = user.id
+                    st.session_state.email = user.email
+                    st.session_state.full_name = profile.get("full_name") or user.email
+                    st.session_state.role = profile["role"]
+                    st.rerun()
+                except Exception as exc:
+                    st.error("Login failed. Check your credentials or account access.")
+                    st.caption(str(exc))
+
+def request_card(row, role, user_id, client):
+    request_id = row["id"]
+    st.markdown(f"### {row.get('case_id','Request')} · {row.get('material','Material')}")
+    status = row.get("status", "pending").replace("_", " ").title()
+    st.caption(f"Status: {status}  •  Created: {str(row.get('created_at',''))[:19]}")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Quantity", f"{row.get('quantity', 0):,} {row.get('unit','')}")
+    c2.metric("Estimated cost", f"PKR {row.get('estimated_cost', 0):,.0f}" if row.get("estimated_cost") is not None else "Not set")
+    c3.metric("Shortage date", str(row.get("shortage_date") or "Not specified"))
+    st.write(f"**Request details:** {row.get('description') or 'No additional details.'}")
+    st.write(f"**Recommended supplier:** {row.get('recommended_supplier') or 'Not selected'}")
+    if row.get("status") == "pending":
+        can_decide = role == "executive_manager" or (role == "manager" and row.get("assigned_manager") == user_id)
+        if can_decide:
+            with st.expander("Review and decide"):
+                comment = st.text_area("Decision comment / reason", key=f"comment_{request_id}")
+                a, b = st.columns(2)
+                with a:
+                    if st.button("Approve request", key=f"approve_{request_id}", type="primary", use_container_width=True):
+                        if not comment.strip():
+                            st.error("Add a short approval comment before approving.")
+                        else:
+                            try:
+                                client.rpc("decide_request", {"p_request_id": request_id, "p_decision": "approved", "p_comment": comment.strip()}).execute()
+                                st.success("Request approved and decision recorded.")
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(f"Approval could not be recorded: {exc}")
+                with b:
+                    if st.button("Reject request", key=f"reject_{request_id}", use_container_width=True):
+                        if not comment.strip():
+                            st.error("A rejection reason is required.")
+                        else:
+                            try:
+                                client.rpc("decide_request", {"p_request_id": request_id, "p_decision": "rejected", "p_comment": comment.strip()}).execute()
+                                st.warning("Request rejected and reason recorded.")
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(f"Rejection could not be recorded: {exc}")
+    elif row.get("decision_comment"):
+        st.info(f"Decision note: {row['decision_comment']}")
+    st.divider()
+
+def main_app(client):
+    role = st.session_state.role
+    user_id = st.session_state.user_id
+    display_role = "Executive Manager" if role == "executive_manager" else "Manager"
+    with st.sidebar:
+        st.title("🛡️ SupplyShield")
+        st.write(f"**{st.session_state.full_name}**")
+        st.caption(f"{display_role} · {st.session_state.email}")
+        st.divider()
+        page = st.radio("Navigation", ["Dashboard", "New request", "Approvals", "Audit history"] if role == "executive_manager" else ["Dashboard", "New request", "My approvals", "Audit history"])
+        st.divider()
+        if st.button("Sign out", use_container_width=True):
+            try: client.auth.sign_out()
+            except Exception: pass
+            clear_session()
+            st.rerun()
+
+    st.title("SupplyShield AI")
+    st.caption("Procurement disruption management and approval workspace")
+    try:
+        query = client.table("requests").select("*").order("created_at", desc=True).execute()
+        rows = query.data or []
+    except Exception as exc:
+        st.error(f"Could not load requests: {exc}")
+        st.stop()
+
+    if page == "New request":
+        st.subheader("Create procurement request")
+        st.caption("Requests are saved to Supabase and start in Pending status. No supplier is contacted and no purchase order is sent.")
+        with st.form("new_request"):
+            case_id = st.text_input("Case reference", value=f"SS-{pd.Timestamp.now().strftime('%y%m%d%H%M%S')}")
+            material = st.selectbox("Material", ["Cotton jersey", "Denim", "Lining", "Thread", "Buttons"])
+            quantity = st.number_input("Required quantity", min_value=1, value=1500, step=100)
+            unit = st.selectbox("Unit", ["metres", "kg", "pieces"])
+            shortage_date = st.date_input("Required before / shortage date", value=date.today())
+            supplier = st.text_input("Recommended supplier", placeholder="Supplier name")
+            cost = st.number_input("Estimated total cost (PKR)", min_value=0.0, value=0.0, step=1000.0)
+            description = st.text_area("Business justification and disruption details")
+            submitted = st.form_submit_button("Submit for approval", type="primary")
+        if submitted:
+            if not description.strip():
+                st.error("Add a description so the approver has enough context.")
+            else:
+                payload = {
+                    "case_id": case_id.strip(), "material": material, "quantity": int(quantity), "unit": unit,
+                    "shortage_date": str(shortage_date), "recommended_supplier": supplier.strip() or None,
+                    "estimated_cost": float(cost) if cost else None, "description": description.strip(),
+                    "status": "pending", "created_by": user_id,
+                    "assigned_manager": user_id if role == "manager" else None
+                }
+                try:
+                    client.table("requests").insert(payload).execute()
+                    st.success("Request submitted and stored in Supabase.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not submit request: {exc}")
+
+    elif page in ["Dashboard", "Approvals", "My approvals"]:
+        st.subheader("Executive overview" if role == "executive_manager" else "Manager workspace")
+        pending = [r for r in rows if r.get("status") == "pending"]
+        approved = [r for r in rows if r.get("status") == "approved"]
+        rejected = [r for r in rows if r.get("status") == "rejected"]
+        if role == "manager":
+            pending = [r for r in pending if r.get("assigned_manager") == user_id]
+        x, y, z = st.columns(3)
+        x.metric("Pending", len(pending))
+        y.metric("Approved", len(approved) if role == "executive_manager" else sum(1 for r in approved if r.get("assigned_manager") == user_id))
+        z.metric("Rejected", len(rejected) if role == "executive_manager" else sum(1 for r in rejected if r.get("assigned_manager") == user_id))
+        if page == "Approvals" or page == "My approvals":
+            shown = pending
+            st.write("Requests waiting for your decision")
+        else:
+            shown = rows if role == "executive_manager" else [r for r in rows if r.get("created_by") == user_id or r.get("assigned_manager") == user_id]
+            st.write("All requests visible to your role")
+        if not shown:
+            st.info("No requests to display.")
+        for row in shown:
+            request_card(row, role, user_id, client)
+
+    elif page == "Audit history":
+        st.subheader("Decision and activity history")
+        try:
+            audit = client.table("audit_events").select("*").order("created_at", desc=True).limit(250).execute().data or []
+            if role != "executive_manager":
+                audit = [a for a in audit if a.get("actor_id") == user_id]
+            if audit:
+                st.dataframe(pd.DataFrame(audit), use_container_width=True, hide_index=True)
+            else:
+                st.info("No audit events available for your account.")
+        except Exception as exc:
+            st.error(f"Could not load audit history: {exc}")
+
+def run():
+    try:
+        st.session_state.supabase = connect()
+        if not st.session_state.get("access_token"):
+            login_page()
+        else:
+            main_app(st.session_state.supabase)
+    except Exception as exc:
+        st.error("Unable to connect to Supabase. Check your project URL, anon key and database setup.")
+        st.caption(str(exc))
+
+run()
