@@ -32,6 +32,122 @@ def clear_session():
     for key in ["access_token", "refresh_token", "user_id", "email", "full_name", "role"]:
         st.session_state.pop(key, None)
 
+def render_status_cards(pending, approved, rejected):
+    """Pending, Approved, aur Rejected ke interactive hover cards render karta hai."""
+    def build_items_html(items):
+        if not items:
+            return "<div class='ss-empty'>No requests in this status</div>"
+        rows = []
+        for r in items:
+            ref = r.get("case_id", "Request")
+            mat = r.get("material", "Material")
+            qty = r.get("quantity", 0)
+            unit = r.get("unit", "")
+            cost = r.get("estimated_cost")
+            cost_str = f" · PKR {float(cost):,.0f}" if cost is not None else ""
+            supplier = r.get("recommended_supplier") or "No supplier"
+            rows.append(
+                f"<div class='ss-item'>"
+                f"<strong>{ref}</strong> — {mat}<br>"
+                f"<span>{qty:,} {unit}{cost_str} · {supplier}</span>"
+                f"</div>"
+            )
+        return "".join(rows)
+
+    st.markdown("""
+    <style>
+    .ss-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 16px;
+        margin: 12px 0 24px 0;
+    }
+    .ss-card {
+        position: relative;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 18px 20px;
+        cursor: pointer;
+        transition: all 0.2s ease;
+    }
+    .ss-card:hover {
+        border-color: #126969;
+        box-shadow: 0 6px 18px rgba(18, 105, 105, 0.12);
+    }
+    .ss-label {
+        font-size: 14px;
+        color: #64748b;
+        margin-bottom: 6px;
+        font-weight: 500;
+    }
+    .ss-count {
+        font-size: 36px;
+        font-weight: 700;
+        color: #0f172a;
+        line-height: 1.1;
+    }
+    .ss-tooltip {
+        visibility: hidden;
+        opacity: 0;
+        position: absolute;
+        top: calc(100% + 8px);
+        left: 0;
+        width: 100%;
+        min-width: 260px;
+        max-height: 260px;
+        overflow-y: auto;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 10px;
+        box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+        z-index: 9999;
+        transition: opacity 0.2s ease, visibility 0.2s ease;
+    }
+    .ss-card:hover .ss-tooltip {
+        visibility: visible;
+        opacity: 1;
+    }
+    .ss-item {
+        padding: 8px;
+        border-bottom: 1px solid #f1f5f9;
+        font-size: 13px;
+        color: #1e293b;
+        line-height: 1.4;
+    }
+    .ss-item:last-child { border-bottom: none; }
+    .ss-item span { color: #64748b; font-size: 12px; }
+    .ss-empty {
+        padding: 8px;
+        font-size: 13px;
+        color: #94a3b8;
+        font-style: italic;
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
+    html = f"""
+    <div class="ss-grid">
+        <div class="ss-card">
+            <div class="ss-label">Pending</div>
+            <div class="ss-count">{len(pending)}</div>
+            <div class="ss-tooltip">{build_items_html(pending)}</div>
+        </div>
+        <div class="ss-card">
+            <div class="ss-label">Approved</div>
+            <div class="ss-count">{len(approved)}</div>
+            <div class="ss-tooltip">{build_items_html(approved)}</div>
+        </div>
+        <div class="ss-card">
+            <div class="ss-label">Rejected</div>
+            <div class="ss-count">{len(rejected)}</div>
+            <div class="ss-tooltip">{build_items_html(rejected)}</div>
+        </div>
+    </div>
+    """
+    st.markdown(html, unsafe_allow_html=True)
+
 def login_page():
     st.markdown("""
     <style>
@@ -184,10 +300,12 @@ def main_app(client):
         rejected = [r for r in rows if r.get("status") == "rejected"]
         if role == "manager":
             pending = [r for r in pending if r.get("assigned_manager") == user_id]
-        x, y, z = st.columns(3)
-        x.metric("Pending", len(pending))
-        y.metric("Approved", len(approved) if role == "executive_manager" else sum(1 for r in approved if r.get("assigned_manager") == user_id))
-        z.metric("Rejected", len(rejected) if role == "executive_manager" else sum(1 for r in rejected if r.get("assigned_manager") == user_id))
+            approved = [r for r in approved if r.get("assigned_manager") == user_id]
+            rejected = [r for r in rejected if r.get("assigned_manager") == user_id]
+
+        # Interactive Hover Cards
+        render_status_cards(pending, approved, rejected)
+
         if page == "Approvals" or page == "My approvals":
             shown = pending
             st.write("Requests waiting for your decision")
