@@ -33,7 +33,7 @@ def clear_session():
         st.session_state.pop(key, None)
 
 def render_status_cards(pending, approved, rejected):
-    """Pending, Approved, aur Rejected ke interactive hover cards render karta hai."""
+    """Pending, Approved, aur Rejected ke clickable hover cards render karta hai."""
     def build_items_html(items):
         if not items:
             return "<div class='ss-empty'>No requests in this status</div>"
@@ -46,11 +46,14 @@ def render_status_cards(pending, approved, rejected):
             cost = r.get("estimated_cost")
             cost_str = f" · PKR {float(cost):,.0f}" if cost is not None else ""
             supplier = r.get("recommended_supplier") or "No supplier"
+            req_id = r.get("id")
             rows.append(
+                f"<a class='ss-item-link' href='?selected={req_id}' target='_self'>"
                 f"<div class='ss-item'>"
                 f"<strong>{ref}</strong> — {mat}<br>"
                 f"<span>{qty:,} {unit}{cost_str} · {supplier}</span>"
                 f"</div>"
+                f"</a>"
             )
         return "".join(rows)
 
@@ -94,13 +97,13 @@ def render_status_cards(pending, approved, rejected):
         top: calc(100% + 8px);
         left: 0;
         width: 100%;
-        min-width: 260px;
+        min-width: 280px;
         max-height: 260px;
         overflow-y: auto;
         background: #ffffff;
         border: 1px solid #cbd5e1;
         border-radius: 10px;
-        padding: 10px;
+        padding: 6px;
         box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
         z-index: 9999;
         transition: opacity 0.2s ease, visibility 0.2s ease;
@@ -109,17 +112,32 @@ def render_status_cards(pending, approved, rejected):
         visibility: visible;
         opacity: 1;
     }
+    .ss-item-link {
+        text-decoration: none !important;
+        color: inherit !important;
+        display: block;
+    }
     .ss-item {
-        padding: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
         border-bottom: 1px solid #f1f5f9;
         font-size: 13px;
         color: #1e293b;
         line-height: 1.4;
+        transition: background 0.15s ease;
     }
-    .ss-item:last-child { border-bottom: none; }
-    .ss-item span { color: #64748b; font-size: 12px; }
+    .ss-item:hover {
+        background: #f0fdfa;
+    }
+    .ss-item-link:last-child .ss-item {
+        border-bottom: none;
+    }
+    .ss-item span {
+        color: #64748b;
+        font-size: 12px;
+    }
     .ss-empty {
-        padding: 8px;
+        padding: 10px;
         font-size: 13px;
         color: #94a3b8;
         font-style: italic;
@@ -207,7 +225,7 @@ def request_card(row, role, user_id, client):
     if row.get("status") == "pending":
         can_decide = role == "executive_manager" or (role == "manager" and row.get("assigned_manager") == user_id)
         if can_decide:
-            with st.expander("Review and decide"):
+            with st.expander("Review and decide", expanded=True):
                 comment = st.text_area("Decision comment / reason", key=f"comment_{request_id}")
                 a, b = st.columns(2)
                 with a:
@@ -218,6 +236,7 @@ def request_card(row, role, user_id, client):
                             try:
                                 client.rpc("decide_request", {"p_request_id": request_id, "p_decision": "approved", "p_comment": comment.strip()}).execute()
                                 st.success("Request approved and decision recorded.")
+                                st.query_params.clear()
                                 st.rerun()
                             except Exception as exc:
                                 st.error(f"Approval could not be recorded: {exc}")
@@ -229,6 +248,7 @@ def request_card(row, role, user_id, client):
                             try:
                                 client.rpc("decide_request", {"p_request_id": request_id, "p_decision": "rejected", "p_comment": comment.strip()}).execute()
                                 st.warning("Request rejected and reason recorded.")
+                                st.query_params.clear()
                                 st.rerun()
                             except Exception as exc:
                                 st.error(f"Rejection could not be recorded: {exc}")
@@ -250,6 +270,7 @@ def main_app(client):
         if st.button("Sign out", use_container_width=True):
             try: client.auth.sign_out()
             except Exception: pass
+            st.query_params.clear()
             clear_session()
             st.rerun()
 
@@ -303,8 +324,19 @@ def main_app(client):
             approved = [r for r in approved if r.get("assigned_manager") == user_id]
             rejected = [r for r in rejected if r.get("assigned_manager") == user_id]
 
-        # Interactive Hover Cards
+        # Clickable Hover Cards
         render_status_cards(pending, approved, rejected)
+
+        # Check if user clicked an item from the hover tooltip
+        selected_id = st.query_params.get("selected")
+        if selected_id:
+            selected_rows = [r for r in rows if str(r.get("id")) == str(selected_id)]
+            if selected_rows:
+                if st.button("← Show all requests"):
+                    st.query_params.clear()
+                    st.rerun()
+                request_card(selected_rows[0], role, user_id, client)
+                return
 
         if page == "Approvals" or page == "My approvals":
             shown = pending
